@@ -2,8 +2,8 @@
    - Garde l'application (page, icônes, bibliothèques) sur le téléphone pour un démarrage rapide.
    - Ne met JAMAIS en cache les données de la base (Firestore) : elles viennent toujours du serveur.
    Pour forcer la mise à jour chez tous les membres, changez la VERSION ci-dessous. */
-const VERSION = 'tda-2026-12-18';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+const VERSION = 'tda-2026-12-18b';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
