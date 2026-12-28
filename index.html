@@ -523,11 +523,27 @@ const Store = (() => {
     if (typeof v === 'string') { try { const p = JSON.parse(v); if (p && typeof p === 'object') v = p; } catch (e) {} }
     return v ?? null;
   };
+  const legacyId = n => 'm-' + String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-');
   // Anciennes formes : empreinte enregistrée seule, compte enregistré comme simple nom
   const legacyShape = (k, v) => {
     if (typeof v === 'string' && /(admin|super-access)$/.test(k)) return { hash: v };
+    // Listes enregistrées sous forme d'objet par l'ancienne version : converties en liste
+    if (/(assistants|auditlog|pending-removals|authorized)$/.test(k) && v && typeof v === 'object' && !Array.isArray(v))
+      v = Object.entries(v).filter(([, x]) => x && typeof x === 'object').map(([id, x]) => ({ id, ...x }));
+    if (/(assistants|auditlog|pending-removals|authorized)$/.test(k) && v != null && !Array.isArray(v)) v = [];
+    if (k.endsWith('assistants') && Array.isArray(v))
+      v = v.filter(x => x && typeof x === 'object').map((x, i) => ({ ...x, id: x.id || 'as-ancien-' + i, name: x.name || x.nom || 'Assistant', hash: x.hash || x.passwordHash || x.pwdHash || x.password || '', blocked: !!(x.blocked || x.bloque || x.status === 'bloqué' || x.status === 'blocked') }));
+    // Ancienne version : les adultes n'avaient pas d'identifiant. On leur en donne un, stable, tiré du nom,
+    // pour qu'aucune personne ne soit confondue avec une case vide (ex. « responsable » d'une équipe sans responsable).
+    if (k.endsWith('authorized') && Array.isArray(v))
+      v = v.filter(x => x && x.name).map(x => (x.id ? x : { ...x, id: legacyId(x.name) }));
     if (k.endsWith('users') && v && typeof v === 'object' && !Array.isArray(v)) {
-      const o = {}; for (const c of Object.keys(v)) o[c] = typeof v[c] === 'string' ? { name: v[c] } : v[c]; return o;
+      const o = {};
+      for (const c of Object.keys(v)) {
+        const u = typeof v[c] === 'string' ? { name: v[c] } : v[c];
+        if (u && typeof u === 'object') o[c] = u.pid ? u : { ...u, pid: legacyId(u.name || c) };
+      }
+      return o;
     }
     return v;
   };
@@ -1185,6 +1201,8 @@ function Login({ onLogin, onHome }) {
   const [tab, setTab] = useState('login');
   const [val, setVal] = useState('');
   const [name, setName] = useState('');
+  const [myCode, setMyCode] = useState('');
+  const [myCode2, setMyCode2] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState(null);
@@ -1233,6 +1251,10 @@ function Login({ onLogin, onHome }) {
   async function doSignup(e) {
     e.preventDefault(); setErr('');
     const n = norm(name); if (!n) { setErr('Saisissez votre prénom.'); return; }
+    const code = myCode.trim();
+    if (!/^[A-Za-z0-9]{4,12}$/.test(code)) { setErr('Choisissez un code de 4 à 12 caractères, lettres et chiffres uniquement (sans espace ni accent).'); return; }
+    if (!/[0-9]/.test(code)) { setErr('Votre code doit contenir au moins un chiffre.'); return; }
+    if (code !== myCode2.trim()) { setErr('Les deux codes saisis ne sont pas identiques.'); return; }
     setBusy(true);
     try {
       const auth = (await Store.get(K.auth)) || [];
@@ -1247,7 +1269,12 @@ function Login({ onLogin, onHome }) {
       const a = m[0];
       if (a.type === 'enfant') { setErr("Les enfants n'ont pas de compte : l'administration saisit leur disponibilité."); setBusy(false); return; }
       if (Object.values(users).some(u => u.pid === a.id)) { setErr(`Un compte existe déjà pour ${a.name}. Connectez-vous avec votre code, ou demandez sa réinitialisation à l'administration.`); setBusy(false); return; }
-      const code = genCode(a.name, users);
+      // Le code doit être unique : ni celui d'un autre membre, ni celui de l'administration ou d'un assistant
+      const [sup, adm, as] = await Promise.all([Store.get(K.super), Store.get(K.admin), Store.get(K.assist)]);
+      const hs = new Set([await sha256(code), await sha256(code.toUpperCase())]);
+      const clash = Object.keys(users).some(c => c.toUpperCase() === code.toUpperCase())
+        || [sup && sup.hash, adm && adm.hash, ...(as || []).map(x => x.hash)].some(x => x && hs.has(x));
+      if (clash) { setErr('Ce code est déjà utilisé. Choisissez-en un autre.'); setBusy(false); return; }
       await Store.merge(K.users, { [code]: { name: a.name, pid: a.id } });
       setCreated({ code, name: a.name, pid: a.id });
     } catch (e) { fail(e); }
@@ -1281,7 +1308,11 @@ function Login({ onLogin, onHome }) {
             <Form onSubmit={doSignup}>
               <label className="f" htmlFor="sg">Votre prénom (ou prénom et nom)</label>
               <input id="sg" type="text" autoComplete="name" value={name} onChange={e => setName(e.target.value)} />
-              <p className="small muted">Votre nom doit avoir été ajouté par l'administration. Vous recevrez un code personnel pour vous connecter.</p>
+              <label className="f" htmlFor="sgc" style={{ marginTop: 10 }}>Choisissez votre code personnel</label>
+              <input id="sgc" type="password" autoComplete="new-password" value={myCode} onChange={e => setMyCode(e.target.value)} placeholder="Ex. Marie2027" />
+              <label className="f" htmlFor="sgc2" style={{ marginTop: 10 }}>Confirmez votre code</label>
+              <input id="sgc2" type="password" autoComplete="new-password" value={myCode2} onChange={e => setMyCode2(e.target.value)} />
+              <p className="small muted">Votre nom doit avoir été ajouté par l'administration. Code : 4 à 12 lettres et chiffres, avec au moins un chiffre. Vous l'utiliserez à chaque connexion.</p>
               {err && <p className="err" role="alert">{err}</p>}
               <div className="row" style={{ marginTop: 12 }}><button className="btn primary" disabled={busy}>Créer mon compte</button></div>
             </Form>
@@ -1316,7 +1347,7 @@ function Login({ onLogin, onHome }) {
       )}
       {supNew && <SecretBox title="Nouveau mot de passe" intro="L'ancien ne fonctionne plus." secret={supNew} onClose={() => setSupNew(null)} />}
       {created && (
-        <SecretBox title={`Bienvenue, ${created.name}`} intro="Voici votre code personnel. Vous l'utiliserez à chaque connexion."
+        <SecretBox title={`Bienvenue, ${created.name}`} intro="Votre compte est créé. Notez bien votre code : vous l'utiliserez à chaque connexion."
           secret={created.code} cta="Me connecter"
           onClose={() => onLogin({ role: 'member', code: created.code, pid: created.pid, name: created.name })} />
       )}
@@ -3362,6 +3393,7 @@ function AdminSpace({ session, onLogout }) {
         <button className="tab" style={{ marginLeft: 'auto' }} onClick={() => Promise.all([reload(), Y.load()]).then(() => toast('Données actualisées.')).catch(fail)}>Actualiser</button>
       </div>
 
+      <SafeTab key={tab}>
       {tab === 'membres' && <MembersTab core={core} act={act} />}
       {tab === 'equipes' && !isAssistant && core.treq.some(r => r.status === 'pending') && (
         <div className="card" style={{ marginBottom: 18 }}>
@@ -3376,6 +3408,7 @@ function AdminSpace({ session, onLogout }) {
       {tab === 'mois' && <MonthTab key={year} year={year} Y={Y} core={core} act={act} />}
       {tab === 'semestre' && <SemesterTab key={year} year={year} Y={Y} core={core} />}
       {tab === 'assistants' && !isAssistant && <AssistantsTab core={core} act={act} isSuper={isSuper} />}
+      </SafeTab>
 
       {ask && !eventModal && (
         <Modal title="Événement spécial" onClose={() => setAsk(false)}>
@@ -3400,6 +3433,17 @@ function AdminSpace({ session, onLogout }) {
       {secret && <SecretBox {...secret} onClose={() => setSecret(null)} />}
     </div>
   );
+}
+
+/* Si une rubrique ne peut pas s'afficher, on le dit au lieu d'afficher une page vide */
+class SafeTab extends React.Component {
+  constructor(p) { super(p); this.state = { err: null }; }
+  static getDerivedStateFromError(err) { return { err }; }
+  componentDidCatch(e) { console.error(e); }
+  render() {
+    if (this.state.err) return <div className="banner warn"><h3>Cette rubrique n'a pas pu s'afficher</h3><p className="small">Détail : {String(this.state.err && this.state.err.message || this.state.err)}</p><button type="button" className="btn sm" onClick={() => this.setState({ err: null })}>Réessayer</button></div>;
+    return this.props.children;
+  }
 }
 
 /* ================= Racine ================= */
