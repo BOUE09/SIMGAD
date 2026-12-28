@@ -220,6 +220,7 @@ label.f{display:block;font-weight:600;font-size:.92rem;margin:12px 0 6px}
 .fold-body{padding:2px 4px 18px}
 .sections{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0 8px}
 .section-btn{flex:1 1 calc(50% - 10px);min-height:64px;border:1px solid var(--ligne);background:var(--blanc);border-radius:var(--r);padding:12px 14px;cursor:pointer;font-family:"Oswald","Arial Narrow",sans-serif;font-size:1.05rem;font-weight:500;color:var(--sarcelle);text-align:left;border-left:5px solid var(--simeon);line-height:1.2}
+.section-btn{position:relative}.section-btn .count{position:absolute;top:-7px;right:-7px;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--rouge);color:#fff;border-radius:999px;font-size:.78rem;font-family:Arial,sans-serif;font-weight:700;padding:0 6px;box-shadow:0 0 0 2px #fff}
 .section-btn:hover{border-color:var(--simeon);background:#fff9f2}
 @media (min-width:700px){.section-btn{flex:1 1 calc(33.33% - 10px)}}
 .add-name-btn{display:block;width:100%;min-height:54px;margin-bottom:16px;flex:none}
@@ -2138,6 +2139,39 @@ function CallMissions({ pid, teams, people, Y }) {
   );
 }
 
+/* ================= Pastilles « nouveau » ================= */
+// Dernière ouverture d'une rubrique (par personne et par téléphone) : sert à compter ce qui est arrivé depuis
+const seenKey = (who, tab) => 'tsg-seen-' + who + '-' + tab;
+function getSeen(who, tab) {
+  try { const v = +localStorage.getItem(seenKey(who, tab)); if (v) return v; localStorage.setItem(seenKey(who, tab), String(Date.now())); } catch (e) {}
+  return Date.now();
+}
+function markSeen(who, tab) { try { localStorage.setItem(seenKey(who, tab), String(Date.now())); } catch (e) {} }
+// Pastille sur l'icône de l'application (si le téléphone le permet) et sur l'onglet du navigateur
+function useAppBadge(total) {
+  const prev = useRef(null);
+  useEffect(() => {
+    try { if (navigator.setAppBadge) { total > 0 ? navigator.setAppBadge(total).catch(() => {}) : navigator.clearAppBadge().catch(() => {}); } } catch (e) {}
+    const base = document.title.replace(/^\(\d+\) /, '');
+    document.title = total > 0 ? `(${total}) ${base}` : base;
+    if (prev.current !== null && total > prev.current) {
+      toast(total - prev.current > 1 ? `${total - prev.current} nouveautés : regardez les pastilles rouges.` : 'Du nouveau : regardez la pastille rouge.');
+      try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+    }
+    prev.current = total;
+  }, [total]);
+}
+// Actualisation automatique : toutes les 90 secondes tant que l'appli est à l'écran, et au retour dans l'appli
+function useAutoRefresh(fn) {
+  const ref = useRef(fn); ref.current = fn;
+  useEffect(() => {
+    const run = () => { if (document.visibilityState === 'visible') { try { ref.current(); } catch (e) {} } };
+    const id = setInterval(run, 90000);
+    document.addEventListener('visibilitychange', run);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', run); };
+  }, []);
+}
+
 function MemberSpace({ session, onLogout }) {
   const cw = curWeek(), nw = nextWeek();
   const y = yearOf(cw), y2 = yearOf(nw);
@@ -2160,6 +2194,10 @@ function MemberSpace({ session, onLogout }) {
   useEffect(() => { if (tab === null || tab === 'actions' || tab === 'suiviactions' || tab === 'supervision') Act.load(); }, [tab]);
   useEffect(() => { if (tab === null || tab === 'solidarite' || tab === 'suivisolidarite' || tab === 'supervision') Sol.load(); }, [tab]);
   const [reqs, setReqs] = useState([]);
+  const [intBox, setIntBox] = useState(null);
+  const loadInt = () => Promise.all([Store.get(K_INT.key), Store.get(K_INT.box), Store.get(K_INT.done)])
+    .then(([k, b, dn]) => setIntBox({ kid: k && k.id, box: b || [], done: dn || {} })).catch(() => {});
+  useEffect(() => { if (tab) markSeen(pid, tab); }, [tab]);
   const loadMemberCore = () => Promise.all([Store.get(K.auth), Store.get(K.event), Store.get(K_EXTRA.teams), Store.get(K_REQ)])
     .then(([a, e, t, r]) => { setPeople(sortP(a || [])); setEvent(e); setTeams(t || {}); setReqs(reqList(r)); }).catch(fail);
   const myTeams = EQUIPES.filter(e => teams[e.k] === pid).map(e => e.k);
@@ -2180,6 +2218,32 @@ function MemberSpace({ session, onLogout }) {
   useEffect(() => {
     loadMemberCore();
   }, []);
+  useEffect(() => { if (teams.intercession === pid) loadInt(); }, [teams.intercession, tab]);
+  useAutoRefresh(() => { loadMemberCore(); Sol.load(); Act.load(); Vm.load(); Y.load().catch(() => {}); if (teams.intercession === pid) loadInt(); if (tab) markSeen(pid, tab); });
+
+  // Nombre de nouveautés par rubrique
+  const badge = {};
+  {
+    const seen = k => getSeen(pid, k);
+    if (Sol.d) {
+      const all = solReqs(Sol.d);
+      if (teams.solidarite === pid) badge.suivisolidarite = all.filter(r => r.status === 'nouvelle').length;
+      badge.solidarite = all.filter(r => r.pid !== pid && r.broadcast && r.broadcast.text && r.status !== 'repondue' && !(((Sol.d.answers || {})[r.id] || {})[pid])).length
+        + all.filter(r => r.pid === pid && r.reply && r.reply.text && r.seen === false).length;
+    }
+    if (Act.d) {
+      const t = todayStr();
+      badge.actions = actEvents(Act.d).filter(e => e.date >= t && !actAnswer(Act.d, e.id, pid)).length;
+      if (teams.actions === pid) { const sa = seen('suiviactions'); badge.suiviactions = Object.values(Act.d.answers || {}).flatMap(o => Object.values(o || {})).filter(a => a && a.ts > sa).length; }
+    }
+    badge.demandes = teamReqs.length;
+    if (teams.intercession === pid && intBox) badge.recus = intBox.box.filter(r => r && (!intBox.kid || r.kid === intBox.kid) && !intBox.done[r.id]).length;
+    if (teams.brebis === pid) { const sa = seen('appels'); badge.appels = allCalls(Y.map).filter(c => c.by === pid && Math.max(c.callerDoneAt || 0, c.callerNotAt || 0, c.summaryAt || 0, c.answeredAt || 0) > sa).length; }
+    badge.missions = myCalls.filter(c => !c.callerDone && !c.callerNot && !ended(c.wk)).length;
+    if (teams.visites === pid && Vm.v) { const sv = seen('suivivisites'); badge.suivivisites = Object.values(Vm.v.bookings || {}).filter(b => b && Math.max(b.ts || 0, b.doneAt || 0, b.hostAnsAt || 0) > sv).length; }
+  }
+  const badgeTotal = sections.reduce((n, [k]) => n + (k !== tab && badge[k] > 0 ? badge[k] : 0), 0);
+  useAppBadge(badgeTotal);
 
   const setSt = (wk, v) => Y.patch(yearOf(wk), 'avail', pid, wk, v).catch(fail);
   if (!Y.ready) return <div className="boot">Chargement…</div>;
@@ -2351,7 +2415,7 @@ function MemberSpace({ session, onLogout }) {
       </>)}
       {!tab && (
         <nav className="sections" aria-label="Rubriques">
-          {sections.map(([k, l]) => <button key={k} type="button" className="section-btn" onClick={() => setTab(k)}>{l}</button>)}
+          {sections.map(([k, l]) => <button key={k} type="button" className="section-btn" onClick={() => setTab(k)}>{l}{badge[k] > 0 && <span className="count" aria-label={`${badge[k]} nouveau${badge[k] > 1 ? 'x' : ''}`}>{badge[k]}</span>}</button>)}
         </nav>
       )}
 
@@ -3262,6 +3326,8 @@ function AdminSpace({ session, onLogout }) {
     log(`a exporté les données (${year})`);
   }
 
+  useAutoRefresh(() => { reload().catch(() => {}); Y.load().catch(() => {}); });
+  useAppBadge(core ? (isAssistant ? 0 : core.pending.length + core.treq.filter(r => r.status === 'pending').length) : 0);
   if (!core || !Y.ready) return <div className="boot">Chargement de l'administration…</div>;
   const tabs = [['membres', 'Membres autorisés'], ['pointages', 'Suivi pointages'], ['comptes', 'Comptes et codes'], ['equipes', 'Équipes'], ['visites', 'Visites'], ['mois', 'Dashboard mensuel'], ['semestre', 'Dashboard semestriel']];
   if (!isAssistant) tabs.push(['assistants', 'Assistants']);
