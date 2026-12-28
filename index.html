@@ -336,7 +336,15 @@ footer.foot{margin-top:40px;font-size:.84rem;color:var(--encre-2)}
    Tant que la valeur est null, l'application fonctionne en MODE LOCAL :
    les données restent dans le navigateur utilisé (idéal pour tester).
    ===================================================================== */
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = {
+  apiKey: "AIzaSyA24VOIeFQVqW-2kbLTzURbna01R3ns4uc",
+  authDomain: "com-ch78.firebaseapp.com",
+  projectId: "com-ch78",
+  storageBucket: "com-ch78.firebasestorage.app",
+  messagingSenderId: "990610048370",
+  appId: "1:990610048370:web:a5dcdb95bf48b528d489eb"
+};
+window.FIREBASE_COLLECTION = 'comch78';   /* collection des données de l'ancienne application */
 /* Exemple :
 window.FIREBASE_CONFIG = {
   apiKey: "AIza...",
@@ -503,8 +511,28 @@ const Store = (() => {
       db.settings({ ignoreUndefinedProperties: true });
     } catch (e) { console.error('Firebase', e); db = null; }
   }
-  const COL = 'tribu-simgad';
+  const COL = window.FIREBASE_COLLECTION || 'tribu-simgad';
   const doc = k => db.collection(COL).doc(k);
+  // Lit aussi les documents écrits par l'ancienne version de l'application
+  const unwrap = d => {
+    if (!d) return null;
+    let v = ('data' in d) ? d.data : ('value' in d) ? d.value : ('v' in d) ? d.v : d;
+    if (typeof v === 'string') { try { const p = JSON.parse(v); if (p && typeof p === 'object') v = p; } catch (e) {} }
+    return v ?? null;
+  };
+  // Anciennes formes : empreinte enregistrée seule, compte enregistré comme simple nom
+  const legacyShape = (k, v) => {
+    if (typeof v === 'string' && /(admin|super-access)$/.test(k)) return { hash: v };
+    if (k.endsWith('users') && v && typeof v === 'object' && !Array.isArray(v)) {
+      const o = {}; for (const c of Object.keys(v)) o[c] = typeof v[c] === 'string' ? { name: v[c] } : v[c]; return o;
+    }
+    return v;
+  };
+  // Convertit un ancien document au format actuel avant une mise à jour partielle
+  const upgrade = async k => {
+    const s = await doc(k).get();
+    if (s.exists && !('data' in s.data())) await doc(k).set({ data: unwrap(s.data()) });
+  };
   const lsGet = k => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } };
   const lsSet = (k, v) => {
     try { localStorage.setItem(k, JSON.stringify(v)); }
@@ -513,7 +541,7 @@ const Store = (() => {
   return {
     mode: () => db ? 'firestore' : 'local',
     async get(k) {
-      if (db) { const s = await doc(k).get(); return s.exists ? (s.data().data ?? null) : null; }
+      if (db) { const s = await doc(k).get(); return s.exists ? legacyShape(k, unwrap(s.data())) : null; }
       return lsGet(k);
     },
     async set(k, v) {
@@ -522,11 +550,11 @@ const Store = (() => {
       lsSet(k, v);
     },
     async merge(k, partial) {
-      if (db) return doc(k).set({ data: partial }, { merge: true });
+      if (db) { await upgrade(k); return doc(k).set({ data: partial }, { merge: true }); }
       lsSet(k, deepMerge(lsGet(k) || {}, partial));
     },
     async append(k, item) {
-      if (db) return doc(k).set({ data: firebase.firestore.FieldValue.arrayUnion(item) }, { merge: true });
+      if (db) { await upgrade(k); return doc(k).set({ data: firebase.firestore.FieldValue.arrayUnion(item) }, { merge: true }); }
       const cur = lsGet(k) || []; cur.push(item); lsSet(k, cur.slice(-3000));
     }
   };
