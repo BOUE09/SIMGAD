@@ -1215,14 +1215,14 @@ function Login({ onLogin, onHome }) {
       if (code) return onLogin({ role: 'member', code, pid: users[code].pid, name: users[code].name });
       const h = await sha256(v);
       const [sup, adm] = await Promise.all([Store.get(K.super), Store.get(K.admin)]);
-      if (sup && sup.hash === h) return onLogin({ role: 'super', name: 'Administration' });
-      if (adm && (adm.hash === h || adm.hash === await sha256(v.toUpperCase()))) return onLogin({ role: 'admin', name: 'Administrateur' });
+      if (sup && sup.hash === h) return onLogin({ role: 'super', name: 'Administration', h: sup.hash });
+      if (adm && (adm.hash === h || adm.hash === await sha256(v.toUpperCase()))) return onLogin({ role: 'admin', name: 'Administrateur', h: adm.hash });
       const as = (await Store.get(K.assist)) || [];
       const hU = await sha256(v.toUpperCase());
       const a = as.find(x => x.hash === h || x.hash === hU);
       if (a) {
         if (a.blocked) { setErr("Cet accès assistant est bloqué. Contactez l'administrateur."); setBusy(false); return; }
-        return onLogin({ role: 'assistant', aid: a.id, name: a.name });
+        return onLogin({ role: 'assistant', aid: a.id, name: a.name, h: a.hash });
       }
       setErr("Code ou mot de passe incorrect. Vérifiez les majuscules et minuscules, et ne confondez pas la lettre O avec le chiffre 0, ni la lettre l avec I.");
     } catch (e) { fail(e); }
@@ -3358,16 +3358,25 @@ function App() {
         shown.push(['Code administrateur', c]);
       }
       if (shown.length) setFirstRun(shown);
-      try { // seule la session membre est mémorisée (onglet courant)
+      try { // session mémorisée : onglet courant, et téléphone si l'appli est installée
         const s = JSON.parse(sessionStorage.getItem('tsg-member') || (isStandalone() ? localStorage.getItem('tsg-member') : null) || 'null');
-        if (s) { const users = (await Store.get(K.users)) || {}; if (users[s.code] && users[s.code].pid === s.pid) setSession({ ...s, name: users[s.code].name }); }
+        if (s && s.role === 'member') { const users = (await Store.get(K.users)) || {}; if (users[s.code] && users[s.code].pid === s.pid) setSession({ ...s, name: users[s.code].name }); }
+        else if (s && s.h) { // accès administration : valable tant que le code n'a pas été changé
+          if (s.role === 'super') { const x = await Store.get(K.super); if (x && x.hash === s.h) setSession({ role: 'super', name: 'Administration', h: s.h }); }
+          else if (s.role === 'admin') { const x = await Store.get(K.admin); if (x && x.hash === s.h) setSession({ role: 'admin', name: 'Administrateur', h: s.h }); }
+          else if (s.role === 'assistant') { const as = (await Store.get(K.assist)) || []; const a = as.find(y => y.id === s.aid && y.hash === s.h && !y.blocked); if (a) setSession({ role: 'assistant', aid: a.id, name: a.name, h: s.h }); }
+        }
       } catch (e) {}
       setBoot('ok');
     })().catch(e => { console.error(e); setBoot('error'); });
   }, []);
 
   // Dans l'application installée, le membre reste connecté jusqu'à ce qu'il touche « Déconnexion »
-  const login = s => { setSession(s); if (s.role === 'member') { const v = JSON.stringify({ role: 'member', code: s.code, pid: s.pid }); try { sessionStorage.setItem('tsg-member', v); if (isStandalone()) localStorage.setItem('tsg-member', v); } catch (e) {} } };
+  const login = s => {
+    setSession(s);
+    const v = JSON.stringify(s.role === 'member' ? { role: 'member', code: s.code, pid: s.pid } : { role: s.role, aid: s.aid, h: s.h });
+    try { sessionStorage.setItem('tsg-member', v); if (isStandalone()) localStorage.setItem('tsg-member', v); } catch (e) {}
+  };
   const logout = () => { setSession(null); try { sessionStorage.removeItem('tsg-member'); localStorage.removeItem('tsg-member'); } catch (e) {} };
 
   const [entered, setEntered] = useState(false);
