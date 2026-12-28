@@ -503,12 +503,14 @@ function deepMerge(a, b) {
   return out;
 }
 const Store = (() => {
-  let db = null;
+  let db = null; let authReady = Promise.resolve();
   if (window.FIREBASE_CONFIG && window.firebase && firebase.firestore) {
     try {
       firebase.initializeApp(window.FIREBASE_CONFIG);
       db = firebase.firestore();
       db.settings({ ignoreUndefinedProperties: true });
+      // Connexion anonyme : chaque téléphone reçoit une identité invisible (règles de sécurité)
+      if (firebase.auth) authReady = firebase.auth().signInAnonymously().catch(e => console.warn('Connexion anonyme', e));
     } catch (e) { console.error('Firebase', e); db = null; }
   }
   const COL = window.FIREBASE_COLLECTION || 'tribu-simgad';
@@ -541,19 +543,23 @@ const Store = (() => {
   return {
     mode: () => db ? 'firestore' : 'local',
     async get(k) {
+      if (db) await authReady;
       if (db) { const s = await doc(k).get(); return s.exists ? legacyShape(k, unwrap(s.data())) : null; }
       return lsGet(k);
     },
     async set(k, v) {
+      if (db) await authReady;
       if (db) return v === null ? doc(k).delete() : doc(k).set({ data: v });
       if (v === null) { try { localStorage.removeItem(k); } catch (e) {} return; }
       lsSet(k, v);
     },
     async merge(k, partial) {
+      if (db) await authReady;
       if (db) { await upgrade(k); return doc(k).set({ data: partial }, { merge: true }); }
       lsSet(k, deepMerge(lsGet(k) || {}, partial));
     },
     async append(k, item) {
+      if (db) await authReady;
       if (db) { await upgrade(k); return doc(k).set({ data: firebase.firestore.FieldValue.arrayUnion(item) }, { merge: true }); }
       const cur = lsGet(k) || []; cur.push(item); lsSet(k, cur.slice(-3000));
     }
@@ -3439,6 +3445,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(<App />);
     libs.push([function () { return !!(window.firebase && firebase.firestore); }, [
       'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js',
       'https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-firestore-compat.js']]);
+    libs.push([function () { return !!(window.firebase && firebase.auth); }, [
+      'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js',
+      'https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js']]);
   }
   (async function () {
     try {
